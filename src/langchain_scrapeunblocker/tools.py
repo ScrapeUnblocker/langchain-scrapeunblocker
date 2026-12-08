@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Dict, List, Optional, Tuple, Type
+from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForToolRun, CallbackManagerForToolRun
 from pydantic import BaseModel, Field
@@ -203,9 +204,53 @@ def _organic(serp: Any) -> List[Dict[str, str]]:
                 "title": str(item.get("title") or url),
                 "url": url,
                 "description": str(item.get("description") or ""),
+                "displayedUrl": str(item.get("displayedUrl") or ""),
             }
         )
     return out
+
+
+def _is_unresolved(url: str, displayed_url: Any) -> bool:
+    """Whether a search result's `url` is a stand-in rather than the result's page.
+
+    Google gives out a results page's links a few at a time. Until a result's link
+    comes, the API returns the site's root as its `url` (or the Google redirect link
+    when Google shows no site), while the breadcrumb Google prints under the title
+    still names the deeper page ("lt.wikipedia.org › wiki › Vilnius"). A result whose
+    page really is the site's root has no path in its breadcrumb. Same rule as the MCP
+    server's `isUnresolvedResult`.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if host in ("google.com", "www.google.com") and parts.path in ("/goto", "/url"):
+        return True
+    at_root = parts.path in ("", "/") and not parts.query
+    return at_root and isinstance(displayed_url, str) and "\u203a" in displayed_url
+
+
+def _unresolved_note(count: int) -> str:
+    one = count == 1
+    return (
+        f"Note: {count} organic {'result has' if one else 'results have'} only the site's home page as "
+        f"its URL: Google had not given out {'its page' if one else 'their pages'} yet. With full_urls "
+        "every result has its real URL; billed the same, up to about 40 seconds longer."
+    )
+
+
+def _pick_pages(organic: List[Dict[str, str]], wanted: int) -> Tuple[List[Dict[str, str]], int]:
+    """The results to read and how many higher-ranked ones were passed over.
+
+    A result whose page Google had not given out yet would be read as its site's
+    home page, so the next result with a real page is read instead.
+    """
+    unresolved = [_is_unresolved(r["url"], r["displayedUrl"]) for r in organic]
+    picked = [i for i, bad in enumerate(unresolved) if not bad][:wanted]
+    last = picked[-1] if picked else len(organic)
+    skipped = sum(1 for i, bad in enumerate(unresolved) if bad and i < last)
+    return [organic[i] for i in picked], skipped
 
 
 def _ai_overview(serp: Any) -> Optional[str]:
@@ -227,7 +272,7 @@ def _strings(serp: Any, key: str, field: str) -> List[str]:
     return out
 
 
-def _serp_text(query: str, serp: Any) -> str:
+def _serp_text(query: str, serp: Any, full_urls: bool = False) -> str:
     organic = _organic(serp)
     overview = _ai_overview(serp)
     if not organic and not overview:
@@ -246,6 +291,9 @@ def _serp_text(query: str, serp: Any) -> str:
     related = _strings(serp, "relatedSearches", "query")
     if related:
         parts.append("## Related searches\n\n" + "\n".join(f"- {q}" for q in related))
+    unresolved = 0 if full_urls else sum(1 for r in organic if _is_unresolved(r["url"], r["displayedUrl"]))
+    if unresolved:
+        parts.append(_unresolved_note(unresolved))
     return "\n\n".join(parts)
 
 
@@ -306,7 +354,7 @@ class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
             serp = self.client.serp(query, proxy_country=proxy_country, pages_to_check=pages, full_urls=full_urls)
         except ScrapeUnblockerError as err:
             raise self._fail(err) from err
-        return _serp_text(query, serp), serp
+        return _serp_text(query, serp, full_urls), serp
 
     async def _arun(
         self,
@@ -322,7 +370,7 @@ class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
             )
         except ScrapeUnblockerError as err:
             raise self._fail(err) from err
-        return _serp_text(query, serp), serp
+        return _serp_text(query, serp, full_urls), serp
 
 
 # --------------------------------------------------------------------------- search and read
@@ -345,9 +393,22 @@ class SearchAndReadInput(BaseModel):
 
 
 def _search_and_read_text(
-    query: str, overview: Optional[str], to_read: List[Dict[str, str]], pages: List[Any], rest: List[Dict[str, str]]
+    query: str,
+    overview: Optional[str],
+    to_read: List[Dict[str, str]],
+    pages: List[Any],
+    rest: List[Dict[str, str]],
+    skipped: int = 0,
 ) -> str:
-    parts = [f'Google results for "{query}": {len(to_read)} read below. Billed as one search plus one request per page read.']
+    header = f'Google results for "{query}": {len(to_read)} read below. Billed as one search plus one request per page read.'
+    if skipped:
+        one = skipped == 1
+        header += (
+            f" {skipped} higher-ranked {'result was' if one else 'results were'} not read: Google had not given "
+            f"out {'its page' if one else 'their pages'} yet, only the site, so {'it is' if one else 'they are'} "
+            "listed under Other results."
+        )
+    parts = [header]
     if overview:
         parts.append(f"## Google AI Overview\n\n{overview}")
     for i, (r, page) in enumerate(zip(to_read, pages), 1):
@@ -358,7 +419,18 @@ def _search_and_read_text(
             body = _page_text(r["url"], page, SEARCH_PAGE_MAX_CHARS)
         parts.append(f"## {i}. {r['title']}\n\n{body}")
     if rest:
-        parts.append("## Other results\n\n" + "\n".join(f"- [{r['title']}]({r['url']}): {r['description']}" for r in rest))
+        parts.append(
+            "## Other results\n\n"
+            + "\n".join(
+                f"- [{r['title']}]({r['url']}): {r['description']}"
+                + (
+                    f" (page not given out yet; Google shows {r['displayedUrl']})"
+                    if _is_unresolved(r["url"], r["displayedUrl"])
+                    else ""
+                )
+                for r in rest
+            )
+        )
     return "\n\n".join(parts)
 
 
@@ -377,7 +449,8 @@ class ScrapeUnblockerSearchAndRead(ScrapeUnblockerBaseTool):
     description: str = (
         "Search Google and read the top results in one call: returns Google's AI Overview when "
         f"there is one, each of the first `results` pages (default {SEARCH_DEFAULT_RESULTS}, max "
-        f"{SEARCH_MAX_RESULTS}) as Markdown, and the other results as title, URL and snippet. Use "
+        f"{SEARCH_MAX_RESULTS}) as Markdown, passing over a result whose page Google has not given "
+        "out yet, and the other results as title, URL and snippet. Use "
         "it to answer a question from the live web. Billed as one request for the search plus "
         "one per page read."
     )
@@ -397,7 +470,7 @@ class ScrapeUnblockerSearchAndRead(ScrapeUnblockerBaseTool):
         organic, overview = _organic(serp), _ai_overview(serp)
         if not organic and not overview:
             return f'Google returned no organic results for "{query}". The search was billed as one request.'
-        to_read = organic[:results]
+        to_read, skipped = _pick_pages(organic, results)
         pages: List[Any] = []
         deadline = time.monotonic() + SEARCH_PAGE_DEADLINE_S
         pool = ThreadPoolExecutor(max_workers=max(1, len(to_read)))
@@ -415,7 +488,9 @@ class ScrapeUnblockerSearchAndRead(ScrapeUnblockerBaseTool):
         finally:
             # A page past the deadline is not waited for.
             pool.shutdown(wait=False, cancel_futures=True)
-        return _search_and_read_text(query, overview, to_read, pages, organic[len(to_read):])
+        return _search_and_read_text(
+            query, overview, to_read, pages, [r for r in organic if r not in to_read], skipped
+        )
 
     async def _arun(
         self,
@@ -431,7 +506,7 @@ class ScrapeUnblockerSearchAndRead(ScrapeUnblockerBaseTool):
         organic, overview = _organic(serp), _ai_overview(serp)
         if not organic and not overview:
             return f'Google returned no organic results for "{query}". The search was billed as one request.'
-        to_read = organic[:results]
+        to_read, skipped = _pick_pages(organic, results)
         pages = await asyncio.gather(
             *(
                 asyncio.wait_for(
@@ -441,7 +516,9 @@ class ScrapeUnblockerSearchAndRead(ScrapeUnblockerBaseTool):
             ),
             return_exceptions=True,
         )
-        return _search_and_read_text(query, overview, to_read, list(pages), organic[len(to_read):])
+        return _search_and_read_text(
+            query, overview, to_read, list(pages), [r for r in organic if r not in to_read], skipped
+        )
 
 
 # --------------------------------------------------------------------------- plugins

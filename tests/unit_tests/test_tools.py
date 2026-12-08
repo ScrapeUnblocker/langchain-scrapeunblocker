@@ -35,6 +35,16 @@ SERP = {
     "relatedSearches": [{"query": "item price"}],
 }
 
+SERP_UNRESOLVED = {
+    "organic": [
+        # Google had not given out this result's page: the site's root with a deeper breadcrumb.
+        {"title": "Vilnius", "url": "https://wiki.example/", "displayedUrl": "https://wiki.example \u203a wiki \u203a Vi...", "description": "capital"},
+        {"title": "Item", "url": "https://shop.example/item", "displayedUrl": "https://shop.example \u203a item", "description": "first"},
+        {"title": "Home", "url": "https://other.example/", "displayedUrl": "https://other.example", "description": "a real home page"},
+        {"title": "Redirect", "url": "https://www.google.com/goto?url=abc", "displayedUrl": "", "description": "no site shown"},
+    ],
+}
+
 
 def _not_found(url: str) -> TargetNotFoundError:
     return TargetNotFoundError("gone", status_code=404, origin_status=404, html="# Not found")
@@ -62,6 +72,8 @@ class FakeClient:
         self.calls.append(("serp", keyword, kw))
         if keyword == "nothing":
             return {"organic": []}
+        if keyword == "capital":
+            return SERP_UNRESOLVED
         return SERP
 
     def amazon_product(self, **kw: Any) -> Dict[str, Any]:
@@ -226,6 +238,36 @@ def test_search_and_read_reads_top_results_and_survives_a_bad_page() -> None:
 async def test_search_and_read_async() -> None:
     out = await make(ScrapeUnblockerSearchAndRead).ainvoke({"query": "item", "results": 1})
     assert "## 1. Item" in out and "## Google AI Overview" in out
+
+
+def test_search_and_read_skips_results_whose_page_google_had_not_given_out() -> None:
+    tool = make(ScrapeUnblockerSearchAndRead)
+    out = tool.invoke({"query": "capital", "results": 2})
+    read = [c[1] for c in tool._client.calls if c[0] == "get_markdown"]
+    assert sorted(read) == ["https://other.example/", "https://shop.example/item"]
+    assert "1 higher-ranked result was not read: Google had not given out its page yet" in out
+    assert "## 1. Item\n\nURL: https://shop.example/item" in out
+    assert "## 2. Home\n\nURL: https://other.example/" in out
+    assert "- [Vilnius](https://wiki.example/): capital (page not given out yet; Google shows https://wiki.example \u203a wiki \u203a Vi...)" in out
+    assert "- [Redirect](https://www.google.com/goto?url=abc): no site shown (page not given out yet" in out
+
+
+async def test_search_and_read_skips_unresolved_async() -> None:
+    tool = make(ScrapeUnblockerSearchAndRead)
+    out = await tool.ainvoke({"query": "capital", "results": 1})
+    assert "## 1. Item" in out
+    assert [c[1] for c in tool._aclient.calls if c[0] == "get_markdown"] == ["https://shop.example/item"]
+
+
+def test_google_search_notes_results_with_only_the_site_unless_full_urls() -> None:
+    tool = make(ScrapeUnblockerGoogleSearch)
+    quick = call(tool, {"query": "capital"})
+    assert quick.content.endswith(
+        "Note: 2 organic results have only the site's home page as its URL: Google had not given out their pages "
+        "yet. With full_urls every result has its real URL; billed the same, up to about 40 seconds longer."
+    )
+    full = call(tool, {"query": "capital", "full_urls": True})
+    assert "Note:" not in full.content
 
 
 def test_search_and_read_caps_results_at_five() -> None:

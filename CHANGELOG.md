@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- `ScrapeUnblockerSearchAndRead` no longer reads a result whose page Google had not given out yet. Until Google releases a result's link, the API has only the site's home page as its `url` (the breadcrumb `displayedUrl` still names the deeper page), so the tool read the site's home page under the result's title. Such a result is now passed over for the next one and listed under Other results.
+- `ScrapeUnblockerGoogleSearch` without `full_urls` adds a note saying how many organic results have only the site's home page as their URL.
+
 ## 0.2.0
 
 - `ScrapeUnblockerGoogleSearch` takes an optional `full_urls` (default `False`): wait until Google gives out every result's real URL. Google releases a results page's links a few at a time, the last ones up to about 40 seconds after the search. Without it the search returns sooner, and a result whose link has not come yet has the site's home page as its `url` (or a Google redirect link when Google shows no site). With it, the search takes up to about 40 seconds longer. Billed the same. The model is told to set it when it needs the exact URL of every result, e.g. to cite or open them.
