@@ -315,13 +315,22 @@ class GoogleSearchInput(BaseModel):
             "points at the site's home page. Billed the same."
         ),
     )
+    language: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional language of the Google interface, as a language code such as 'de', 'fr', "
+            "'pt-BR' or 'zh-TW' (Google's hl). English when omitted. Google ranks by it too, so "
+            "language 'de' with proxy_country 'DE' returns what a German user sees."
+        ),
+    )
 
 
 class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
     """Google search results (organic, AI Overview, People also ask) via ScrapeUnblocker.
 
     The content the model sees is a compact Markdown list; the artifact is the
-    full SERP JSON (ads, knowledge panel, local, shopping, news, videos...).
+    full SERP JSON (ads, knowledge panel, news, videos, short videos, images,
+    discussions, local, related websites, hotels, shopping, sponsored products...).
 
     Instantiate:
         .. code-block:: python
@@ -337,7 +346,8 @@ class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
         "results, Google's AI Overview when there is one, People also ask questions and related "
         "searches. Use it to find pages or check what ranks for a query; follow up with "
         "scrapeunblocker_markdown to read a result. Set full_urls when you need the exact URL "
-        "of every result. Billed as one request per result page."
+        "of every result, and language for the language of the Google interface (Google ranks "
+        "by it too). Billed as one request per result page."
     )
     args_schema: Type[BaseModel] = GoogleSearchInput
     response_format: str = "content_and_artifact"
@@ -348,10 +358,13 @@ class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
         proxy_country: Optional[str] = None,
         pages: int = 1,
         full_urls: bool = False,
+        language: Optional[str] = None,
         run_manager: Optional[CallbackManagerForToolRun] = None,
     ) -> Tuple[str, Any]:
         try:
-            serp = self.client.serp(query, proxy_country=proxy_country, pages_to_check=pages, full_urls=full_urls)
+            serp = self.client.serp(
+                query, proxy_country=proxy_country, pages_to_check=pages, full_urls=full_urls, language=language or None
+            )
         except ScrapeUnblockerError as err:
             raise self._fail(err) from err
         return _serp_text(query, serp, full_urls), serp
@@ -362,11 +375,12 @@ class ScrapeUnblockerGoogleSearch(ScrapeUnblockerBaseTool):
         proxy_country: Optional[str] = None,
         pages: int = 1,
         full_urls: bool = False,
+        language: Optional[str] = None,
         run_manager: Optional[AsyncCallbackManagerForToolRun] = None,
     ) -> Tuple[str, Any]:
         try:
             serp = await self.aclient.serp(
-                query, proxy_country=proxy_country, pages_to_check=pages, full_urls=full_urls
+                query, proxy_country=proxy_country, pages_to_check=pages, full_urls=full_urls, language=language or None
             )
         except ScrapeUnblockerError as err:
             raise self._fail(err) from err

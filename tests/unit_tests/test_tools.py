@@ -207,6 +207,22 @@ def test_google_search_waits_for_full_urls_only_when_asked() -> None:
     assert "full_urls" in tool.description
 
 
+def test_google_search_sends_language_only_when_set() -> None:
+    tool = make(ScrapeUnblockerGoogleSearch)
+    call(tool, {"query": "item"})
+    call(tool, {"query": "item", "language": "pt-BR", "proxy_country": "BR"})
+    call(tool, {"query": "item", "language": ""})
+    assert [c[2]["language"] for c in tool._client.calls] == [None, "pt-BR", None]
+    assert tool._client.calls[1][2]["proxy_country"] == "BR"
+    assert "language" in tool.description
+
+
+async def test_google_search_language_async() -> None:
+    tool = make(ScrapeUnblockerGoogleSearch)
+    await tool.ainvoke({"name": tool.name, "args": {"query": "item", "language": "de"}, "id": "1", "type": "tool_call"})
+    assert tool._aclient.calls[-1][2]["language"] == "de"
+
+
 async def test_google_search_full_urls_async() -> None:
     tool = make(ScrapeUnblockerGoogleSearch)
     msg = await tool.ainvoke(

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- `ScrapeUnblockerGoogleSearch` takes an optional `language` (default `None`): the language of the Google interface, as a language code such as `de`, `fr`, `pt-BR` or `zh-TW` (Google's `hl`). English when omitted. Google ranks by it too, so `language="de"` with `proxy_country="DE"` returns what a German user sees. Sent to the API only when set; a value that is not a language code makes the API answer 422.
+- The artifact (the full results page) also carries the page's short videos, images, discussions, related websites, hotels and sponsored products, and the `language` used; the docs list them.
+- Needs `scrapeunblocker>=0.26.0`, the SDK version whose `serp()` takes `language`.
+
 ## 0.2.1
 
 - `ScrapeUnblockerSearchAndRead` no longer reads a result whose page Google had not given out yet. Until Google releases a result's link, the API has only the site's home page as its `url` (the breadcrumb `displayedUrl` still names the deeper page), so the tool read the site's home page under the result's title. Such a result is now passed over for the next one and listed under Other results.
